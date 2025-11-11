@@ -1,0 +1,471 @@
+//Vista
+
+//NOTES
+Copyright (c) 2025 by Yardi Systems
+NAME
+	  File Name       		: rs_sql_InsuranceReport_Project176948.txt
+	  Dependent Template	: YSR_InsuranceReport_Project176948.xlsx
+	  Client Name       	: Avenue Living Communities Limited 
+	  Created         		: Project#176948 - 13-Mar-2025 - Vishal Patil
+	  Description       	: Insurance Report
+	  Modification			: 21-Mar-2025 - Vishal Patil : Changes in script only
+							  Case#16074203, 16074175, 16057990, 16057884, 16058097
+							: 14-Apr-2025 - Vishal Patil : Case#16205011
+							  Changes in script only
+							: 28-Apr-2025 - Vishal Patil : Case#16205011
+							  Changes in script only	
+							: 07-May-2025 - Vishal Patil : Case#16205011, 16362952, 16362525, 16362799, 16362137, 16363249
+							  Changes in script & Template as well
+							: 09-May-2025 - Vishal Patil : Case#16371949
+							  Changes in script & Template as well
+							: 13-May-2025 - Vishal Patil : Case#16394102
+							  Changes in script - For all summary sections.
+							: 17-May-2025 - Vishal Patil : Case#16408648
+							  Changes in script - Dropped insurance logic which was basedon notes on policy.
+							: 15-Sep-2025 - Vishal Patil : Case#17030388
+							  Changes in script - removed one condition to accommodate the change described in case.	
+							  22-10-2025 - Beril Pehlivan - Case 17030388
+							  	 update the camrule join to be historic based on report filters 
+							  03-11-2025 - Beril Pehlivan - Proj 195444 
+							     Remove duplicates for canceled policies
+								 Add a Declined Insurance column for Uninsured 	
+								 Made filter to date inclusive for policies added that day				  
+//END NOTES
+
+//SELECT No Crystal
+Declare @phmy varchar(1000), 
+		@dtStart Datetime,    
+		@dtEnd Datetime ,@p1scode varchar(1000) 
+
+select @dtStart='#dtfrom#'
+select @dtEnd='#dtto#'
+
+SELECT 	@phmy =  COALESCE(@phmy + ',', '') + isnull(rtrim(convert(varchar,p1.hmy)),'')
+FROM 	property p1 
+WHERE  	1 = 1 
+		#condition1# 
+		AND p1.itype = 3
+
+/*DROP TABLE IF EXISTS InsuranceData */
+
+IF OBJECT_ID('dbo.InsuranceData','U') IS NOT NULL
+    DROP TABLE dbo.InsuranceData;
+	;
+
+Create Table dbo.InsuranceData (TenantId numeric (18,0), InsuredName varchar(1024), uCode varchar(16), tStatus varchar(64), Insurer varchar(512), 
+							Title varchar(256), pNumber varchar(256), ContCovAmt numeric(18,2), PremiumAmt numeric(18,2), BegDate Datetime,
+							EndDate Datetime, CancelDate Datetime, Insured varchar(64), MoveIn Datetime, phmy numeric (18,0)
+							, Declined bit
+							)
+
+INSERT dbo.InsuranceData 
+		(TenantId, InsuredName, uCode, tStatus, Insurer, Title,	pNumber, ContCovAmt, 
+		 PremiumAmt, BegDate, EndDate, CancelDate, Insured, MoveIn, phmy, Declined
+		 )
+
+SELECT	t.hmyPerson 								TenantId, 
+		rtrim(t.sfirstname)+' '+rtrim(t.slastname) 	InsuredName,
+		u.sCode										uCode,
+		ts.status 									tStatus,
+		P.sInsurer 									Insurer,
+		P.sPolicyTitle 								Title,
+		IT.sMasterPolicy 							pNumber, 
+		P.dLiabilityAmount 							ContCovAmt,
+		isnull(c.dEstimated,0) 						PremiumAmt,
+		/*Case when isnull(p.sNotes, '') <> '' and isnull(p.hmy, 0) <> 0 and isnull(c.dEstimated,0) = 0
+					then p.dtEffective
+			 when isnull(c.dEstimated,0) <> 0 then c.dtFrom
+			 Else nullif('', '')
+		End 										BegDate, 
+		Case when isnull(p.sNotes, '') <> '' and isnull(p.hmy, 0) <> 0 and isnull(c.dEstimated,0) = 0
+					then p.dtExpire
+			 when isnull(c.dEstimated,0) <> 0 then c.dtTo
+			 Else nullif('', '')
+		End 										EndDate,*/
+		/* Proj 195444 */
+		CASE
+			WHEN ISNULL(c.dEstimated,0) <> 0 THEN c.dtFrom
+			WHEN ISNULL(p.hmy,0) <> 0       THEN p.dtEffective
+			ELSE NULL
+			END                                         AS BegDate,
+		/*CASE
+			WHEN ISNULL(c.dEstimated,0) <> 0 THEN c.dtTo
+			WHEN ISNULL(p.hmy,0) <> 0       THEN p.dtExpire
+			ELSE NULL
+			END                                         AS EndDate,
+		CASE
+			WHEN ISNULL(c.dEstimated,0) <> 0 
+				THEN COALESCE(c.dtTo, CONVERT(datetime, @dtEnd, 101))
+			WHEN ISNULL(p.hmy,0) <> 0 
+				THEN p.dtExpire
+			ELSE NULL
+			END   AS EndDate,*/
+		CASE
+			WHEN ISNULL(c.dEstimated,0) <> 0 THEN p.dtExpire              
+			WHEN ISNULL(p.hmy,0) <> 0     THEN p.dtExpire   
+			WHEN ISNULL(c.dEstimated,0) <> 0 THEN COALESCE(p.dtExpire, c.dtTo)              
+			ELSE NULL
+			END AS EndDate,
+		/*Case when isnull(p.dtCancel, @dtEnd)  >= convert(datetime, @dtEnd, 101) 
+				  then null 
+			 else p.dtCancel 
+		end Case#16363249*/
+		IRP.dtCancel CancelDate,
+		Case when isnull(p.hmy, 0) <> 0 and isnull(c.dEstimated,0) = 0 
+				 /* and irp.dtEffective < convert(datetime, @dtEnd, 101)*/
+				 /* proj 195444*/
+				 and irp.dtEffective < DATEADD(day,1, convert(datetime, @dtEnd, 101)) 
+			 then N'3rd Party Insured'
+			 when isnull(c.dEstimated,0) <> 0 then N'Mini Mall Insured'
+			 Else 'Not Insured' 
+		End 										Insured,
+		/* proj 195444
+		CASE
+			WHEN ISNULL(c.dEstimated,0) <> 0 THEN N'Mini Mall Insured'
+			WHEN ISNULL(p.hmy,0)        <> 0 THEN N'3rd Party Insured'
+			ELSE N'Not Insured'
+			END AS Insured,*/
+		t.DtMoveIn 									MoveIn,
+		p1.hmy 										phmy,
+		/*proj 195444*/
+		CAST(ISNULL(decx.DeclinedBit, 0) AS bit) AS Declined
+FROM 	Property P1
+		INNER JOIN unittype ut on p1.hmy = ut.hProperty
+		INNER JOIN g2unittype gut on ut.hmy = gut.hUnittype and isnull(bInsuranceReqBypass, '') <> -1
+		INNER JOIN unit u on p1.hmy = u.hproperty and u.hUnittype = ut.hmy
+		INNER JOIN UnitxRef ux on u.hmy = ux.hUnit and isnull(ux.dtInActive,'') = ''
+		INNER JOIN tenant t on ux.hTenant = t.hmyperson /*u.hmy = t.hUnit*/
+		INNER JOIN tenstatus ts on ts.istatus = t.istatus  And t.Istatus = 0
+		LEFT JOIN ITF_RI_Policy p on t.hmyperson = p.hTenant and ux.hunit = p.hunit
+			and isnull(p.dtCancel, convert(datetime, @dtStart, 101)) >= convert(datetime, @dtStart, 101) 
+			/*and p.dtEffective < convert(datetime, @dtEnd, 101)*/
+			/*proj 195444*/
+			and p.dtEffective < DATEADD(day,1, CONVERT(datetime, @dtEnd, 101))
+		/*LEFT JOIN ITF_RI_Policy IRP on IRP.hTenant = t.hmyperson and ux.hunit = IRP.hunit*/
+		/* added under proj 195444 */
+		LEFT JOIN ITF_RI_Policy IRP ON IRP.hTenant = t.hMyPerson AND IRP.hUnit   = ux.hUnit
+  			AND ISNULL(IRP.dtCancel, CONVERT(datetime, @dtStart, 101)) >= CONVERT(datetime, @dtStart, 101)
+  			/*AND IRP.dtEffective < CONVERT(datetime, @dtEnd, 101)*/
+			AND IRP.dtEffective < DATEADD(day,1, CONVERT(datetime, @dtEnd, 101)) 
+		OUTER APPLY
+		(
+			SELECT TOP (1) sp.bDeclineInsurance AS DeclinedBit  
+			FROM Prospect pr
+			JOIN SSProspect sp
+			ON sp.hProspect = pr.hmy
+			WHERE pr.hTenant = t.hMyPerson
+			ORDER BY pr.hmy DESC  
+		) AS decx
+		LEFT JOIN Camrule c on t.hmyperson = c.htenant 
+			and c.HCHARGECODE = (select hmy 
+								 from 	chargtyp 
+								 where 	sCode= 'MM_PRO'
+								 )
+			/*and isNull(c.dtto, getdate()) >= getdate() and p.hCamrule = c.hmy*/
+			/* case 17030388*/
+			 AND ISNULL(c.dtFrom, '19000101') <= CONVERT(datetime, @dtEnd,   101) and ux.hunit = c.hunit
+  			AND ISNULL(c.dtTo,   '99991231') >= CONVERT(datetime, @dtStart, 101)
+		INNER JOIN ItfTenantChargeTLL IT on p1.hmy = IT.hProperty
+		LEFT JOIN unit u1 on u1.hmy = p.hunit and u1.hproperty = p1.hmy and u1.hUnittype = ut.hmy		
+WHERE 	1 = 1
+		#condition1#
+		And u.sStatus <> 'Vacant Unrented Ready'
+ORDER BY t.hProperty, t.SLASTNAME, t.SFIRSTNAME 
+
+
+/* BP - Case 17030388 -  updating camrule logic to check report filter period rather than current date */
+/*
+DROP TABLE IF EXISTS InsuranceData;
+CREATE TABLE InsuranceData
+(
+  TenantId   numeric(18,0),
+  InsuredName varchar(1024),
+  uCode       varchar(16),
+  tStatus     varchar(64),
+  Insurer     varchar(512),
+  Title       varchar(256),
+  pNumber     varchar(256),
+  ContCovAmt  numeric(18,2),
+  PremiumAmt  numeric(18,2),
+  BegDate     datetime,
+  EndDate     datetime,
+  CancelDate  datetime,
+  Insured     varchar(64),
+  MoveIn      datetime,
+  phmy        numeric(18,0)
+);
+
+INSERT InsuranceData
+(
+  TenantId, InsuredName, uCode, tStatus, Insurer, Title,
+  pNumber, ContCovAmt, PremiumAmt, BegDate, EndDate,
+  CancelDate, Insured, MoveIn, phmy
+)
+SELECT
+  t.hmyPerson                                              AS TenantId,
+  RTRIM(t.sFirstName) + ' ' + RTRIM(t.sLastName)           AS InsuredName,
+  u.sCode                                                  AS uCode,
+  ts.Status                                                AS tStatus,
+  IRP.sInsurer                                             AS Insurer,
+  IRP.sPolicyTitle                                         AS Title,
+
+  IT.sMasterPolicy                                         AS pNumber,
+  ISNULL(c.dEstimated, 0)                                  AS ContCovAmt,
+  ISNULL(c.dEstimated, 0)                                  AS PremiumAmt,
+  CASE
+    WHEN ISNULL(c.dEstimated,0) <> 0 THEN c.dtFrom
+    WHEN ISNULL(p.hmy,0) <> 0       THEN p.dtEffective
+    ELSE NULL
+  END                                                      AS BegDate,
+  CASE
+    WHEN ISNULL(c.dEstimated,0) <> 0 THEN c.dtTo
+    WHEN ISNULL(p.hmy,0) <> 0       THEN p.dtExpire
+    ELSE NULL
+  END                                                      AS EndDate,
+  CASE
+    WHEN ISNULL(p.dtCancel, @dtEnd) >= CONVERT(datetime, @dtEnd, 101) THEN NULL
+    ELSE p.dtCancel
+  END                                                      AS CancelDate,
+
+  /* Classification anchored to report window (not GETDATE()) */
+  CASE
+    WHEN ISNULL(c.dEstimated,0) <> 0 THEN N'Mini Mall Insured'
+    WHEN ISNULL(p.hmy,0) <> 0        THEN N'3rd Party Insured'
+    ELSE N'Not Insured'
+  END                                                      AS Insured,
+
+  t.DtMoveIn                                               AS MoveIn,
+  p1.hmy                                                   AS phmy
+FROM Property p1
+INNER JOIN UnitType        ut  ON p1.hmy = ut.hProperty
+INNER JOIN g2UnitType      gut ON ut.hmy = gut.hUnitType AND ISNULL(bInsuranceReqBypass,'') <> -1
+INNER JOIN Unit            u   ON p1.hmy = u.hProperty AND u.hUnitType = ut.hmy
+INNER JOIN UnitXRef        ux  ON u.hmy = ux.hUnit AND ISNULL(ux.dtInactive,'') = ''
+INNER JOIN Tenant          t   ON ux.hTenant = t.hMyPerson
+INNER JOIN TenStatus       ts  ON ts.iStatus = t.iStatus AND t.iStatus = 0
+
+/* DATED policy join: overlaps report window */
+LEFT JOIN ITF_RI_Policy    p
+  ON  t.hMyPerson = p.hTenant
+  AND ux.hUnit    = p.hUnit
+  AND ISNULL(p.dtCancel, CONVERT(datetime, @dtStart, 101)) >= CONVERT(datetime, @dtStart, 101)
+  AND p.dtEffective <  CONVERT(datetime, @dtEnd,   101)
+
+/* Unrestricted alias for display-only insurer/title (kept from original) */
+LEFT JOIN ITF_RI_Policy    IRP
+  ON IRP.hTenant = t.hMyPerson
+  AND IRP.hUnit  = ux.hUnit
+
+/* Mini Mall coverage join: overlaps the report window (no GETDATE()) */
+LEFT JOIN CamRule          c
+  ON  t.hMyPerson = c.hTenant
+  AND c.hChargeCode = (SELECT hmy FROM chargtyp WHERE sCode = 'MM_PRO')
+  AND ux.hUnit = c.hUnit
+  AND ISNULL(c.dtFrom, '19000101') <= CONVERT(datetime, @dtEnd,   101)
+  AND ISNULL(c.dtTo,   '99991231') >= CONVERT(datetime, @dtStart, 101)
+
+INNER JOIN ItfTenantChargeTLL IT ON p1.hmy = IT.hProperty
+LEFT  JOIN Unit             u1  ON u1.hmy = p.hUnit AND u1.hProperty = p1.hmy AND u1.hUnitType = ut.hmy
+WHERE 1 = 1
+  #condition1#
+  AND u.sStatus <> 'Vacant Unrented Ready'
+ORDER BY t.hProperty, t.sLastName, t.sFirstName;
+
+*/
+//END SELECT
+
+//SELECT InsMini
+Declare @phmy varchar(1000), 
+		@dtStart Datetime,    
+		@dtEnd Datetime  
+
+select @dtStart='#dtfrom#'
+select @dtEnd='#dtto#'
+
+SELECT 	@phmy =  COALESCE(@phmy + ',', '') + isnull(rtrim(convert(varchar,p1.hmy)),'')
+FROM 	property p1 
+WHERE  	1 = 1 
+		#condition1# 
+		AND p1.itype = 3
+
+SELECT  TenantId, InsuredName, uCode, tStatus, Insurer, 
+		Title,	pNumber, ContCovAmt, PremiumAmt, BegDate, 
+		EndDate, CancelDate, Insured, MoveIn, phmy, 'Link' keycol
+FROM 	dbo.InsuranceData 		
+WHERE 	1 = 1
+		and (Isnull('#Insured#','') = '' OR Isnull('#Insured#','') = 'Yes') 
+		and Insured = 'Mini Mall Insured'
+ORDER BY uCode
+//END SELECT
+
+//SELECT IMSum
+Declare @phmy varchar(1000), 
+		@dtStart Datetime,    
+		@dtEnd Datetime
+		
+select @dtStart='#dtfrom#'
+select @dtEnd='#dtto#'
+
+SELECT 	count(Distinct uCode) Total,
+		sum(Case when Insured = 'Mini Mall Insured' then 1 else 0 end) MiniTot,
+		Convert(numeric(18,2),sum(Case when Insured = 'Mini Mall Insured' then 1 else 0 end))
+				/ 
+		Convert( numeric(18,2),count(Distinct uCode))    PerTot,
+		Convert(numeric(18,2),sum(Case when Insured = 'Mini Mall Insured' and Movein between @dtStart and @dtEnd then 1 else 0 end))
+				/
+		Convert(numeric(18,2),sum(Case when Insured = 'Mini Mall Insured' then 1 else 0 end)) PerMICount,
+		sum(Case when Insured = 'Mini Mall Insured' and Movein between @dtStart and @dtEnd 
+					  then 1 else 0 end) MICount,
+	    sum(Case when Insured = 'Mini Mall Insured' then ContCovAmt else 0 end) MiniTotAmt,
+		sum(Case when Insured = 'Mini Mall Insured' then PremiumAmt else 0 end) PremTot,
+		phmy, 'Link' keycol
+FROM 	dbo.InsuranceData
+WHERE 	1 = 1
+		and (Isnull('#Insured#','') = '' OR Isnull('#Insured#','') = 'Yes') 
+GROUP BY phmy
+//END SELECT
+
+//SELECT InsOther
+Declare @phmy varchar(1000), 
+		@dtStart Datetime,    
+		@dtEnd Datetime 
+
+select @dtStart='#dtfrom#'
+select @dtEnd='#dtto#'
+
+SELECT 	@phmy =  COALESCE(@phmy + ',', '') + isnull(rtrim(convert(varchar,p1.hmy)),'')
+FROM 	property p1 
+WHERE  	1 = 1 
+		#condition1# 
+		AND p1.itype = 3
+
+SELECT  TenantId, InsuredName, uCode, tStatus, Insurer, 
+		Title,	ContCovAmt, PremiumAmt, BegDate, 
+		EndDate, CancelDate, Insured, MoveIn, phmy,  'Link' keycol
+FROM 	dbo.InsuranceData 		
+WHERE 	1 = 1
+		and ((Isnull('#Insured#','') = '' OR Isnull('#Insured#','') = 'Yes') 
+		And (Isnull('#Insured#','') = 'Yes' and Isnull('#OthIns#','') = 'Yes'))
+		and Insured = '3rd Party Insured'
+Union 
+
+SELECT  TenantId, InsuredName, uCode, tStatus, Insurer, 
+		Title,	ContCovAmt, PremiumAmt, BegDate, 
+		EndDate, CancelDate, Insured, MoveIn, phmy,  'Link' keycol
+FROM 	dbo.InsuranceData 		
+WHERE 	1 = 1
+		and (Isnull('#OthIns#','') = '' OR Isnull('#OthIns#','') = 'Yes') 
+		and Insured = '3rd Party Insured'
+ORDER BY uCode		
+//END SELECT
+
+//SELECT IOSum
+Declare @phmy varchar(1000), 
+		@dtStart Datetime,    
+		@dtEnd Datetime
+		
+select @dtStart='#dtfrom#'
+select @dtEnd='#dtto#'
+
+SELECT 	count(Distinct uCode) OTotal,
+		sum(Case when Insured = '3rd Party Insured' then 1 else 0 end) OtherTot,
+		Case When Convert(numeric(18,2),count(Distinct uCode)) = 0 then 0
+			 Else Convert(numeric(18,2),sum(Case when Insured = '3rd Party Insured' then 1 else 0 end))
+					/ 
+				  Convert(numeric(18,2),count(Distinct uCode))
+		End			OPerTot,
+		Case When Convert(numeric(18,2),sum(Case when Insured = '3rd Party Insured' then 1 else 0 end)) = 0 then 0
+			 Else Convert(numeric(18,2),sum(Case when Insured = '3rd Party Insured' and Movein between @dtStart and @dtEnd then 1 else 0 end))
+					/
+				  Convert(numeric(18,2),sum(Case when Insured = '3rd Party Insured' then 1 else 0 end)) 
+		End		  OPerMICount,
+		sum(Case when Insured = '3rd Party Insured' and Movein between @dtStart and @dtEnd 
+					  then 1 else 0 end) OMICount,
+	    sum(Case when Insured = '3rd Party Insured' then ContCovAmt else 0 end) OtherTotAmt,
+		sum(Case when Insured = '3rd Party Insured' then PremiumAmt else 0 end) OPremTot,
+		phmy, 'Link' keycol
+FROM 	dbo.InsuranceData
+WHERE 	1 = 1
+		and ((Isnull('#Insured#','') = '' OR Isnull('#Insured#','') = 'Yes') 
+		And (Isnull('#Insured#','') = 'Yes' and Isnull('#OthIns#','') = 'Yes'))
+
+GROUP BY phmy
+
+Union 
+
+SELECT 	count(Distinct uCode) OTotal,
+		sum(Case when Insured = '3rd Party Insured' then 1 else 0 end) OtherTot,
+		Case When Convert(numeric(18,2),count(Distinct uCode)) = 0 then 0 
+			 Else Convert(numeric(18,2),sum(Case when Insured = '3rd Party Insured' then 1 else 0 end))
+					/ 
+				  Convert(numeric(18,2),count(Distinct uCode))  
+		End		  OPerTot,
+		Case when Convert(numeric(18,2),sum(Case when Insured = '3rd Party Insured' then 1 else 0 end)) = 0 then 0
+			 Else Convert(numeric(18,2),sum(Case when Insured = '3rd Party Insured' and Movein between @dtStart and @dtEnd then 1 else 0 end))
+					/
+				  Convert(numeric(18,2),sum(Case when Insured = '3rd Party Insured' then 1 else 0 end)) 
+		End OPerMICount,
+		sum(Case when Insured = '3rd Party Insured' and Movein between @dtStart and @dtEnd 
+					  then 1 else 0 end) OMICount,
+	    sum(Case when Insured = '3rd Party Insured' then ContCovAmt else 0 end) OtherTotAmt,
+		sum(Case when Insured = '3rd Party Insured' then PremiumAmt else 0 end) OPremTot,
+		phmy,  'Link' keycol
+FROM 	dbo.InsuranceData
+WHERE 	1 = 1
+		and (Isnull('#OthIns#','') = '' OR Isnull('#OthIns#','') = 'Yes') 
+GROUP BY phmy
+//END SELECT
+
+//SELECT InsNo
+Declare @phmy varchar(1000), 
+		@dtStart Datetime,    
+		@dtEnd Datetime
+
+select @dtStart='#dtfrom#'
+select @dtEnd='#dtto#'
+
+SELECT 	@phmy =  COALESCE(@phmy + ',', '') + isnull(rtrim(convert(varchar,p1.hmy)),'')
+FROM 	property p1 
+WHERE  	1 = 1 
+		#condition1# 
+		AND p1.itype = 3
+
+
+SELECT  TenantId, InsuredName, uCode, tStatus, BegDate, 
+		EndDate, CancelDate, Insured, MoveIn, phmy, Declined, 'Link' keycol
+FROM 	dbo.InsuranceData 		
+WHERE 	1 = 1
+		and (Isnull('#UITen#','') = '' OR Isnull('#UITen#','') = 'Yes') 
+		and Insured = 'Not Insured'
+ORDER BY uCode		
+//END SELECT
+
+//SELECT UISum
+Declare @phmy varchar(1000), 
+		@dtStart Datetime,    
+		@dtEnd Datetime
+		
+select @dtStart='#dtfrom#'
+select @dtEnd='#dtto#'
+
+SELECT 	count(Distinct uCode) NITotal,
+		sum(Case when Insured = 'Not Insured' then 1 else 0 end) NITot,
+		Convert(numeric(18,2),sum(Case when Insured = 'Not Insured' then 1 else 0 end))
+				/ 
+			   Convert(numeric(18,2),count(Distinct uCode)) NIPerTot,
+		phmy, 'Link' keycol
+FROM 	dbo.InsuranceData
+WHERE 	1 = 1
+		and (Isnull('#UITen#','') = '' OR Isnull('#UITen#','') = 'Yes') 
+GROUP BY phmy
+//END SELECT
+
+//SELECT Title
+SELECT 'Link' keycol,p1.hmy phmy,p1.scode pscode,p1.saddr1 psaddr1,
+'Property : ' + isnull(rtrim(p1.saddr1), '') + ' (' + rtrim(p1.scode) + ')' propname,
+'Date = ' + '#dtfrom#' + ' - ' + '#dtto#' sDate,
+format(getdate(),'MMM d, yyyy, hh:mm:ss tt') dt2
+FROM   property p1 
+WHERE  1 = 1 
+       #condition1# and p1.itype=3
+//END SELECT
